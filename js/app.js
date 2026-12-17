@@ -185,9 +185,10 @@
     if (editId) { const b = await bundle(editId); doc = b.doc; items = b.items; }
     if (p.from) {
       const b = await bundle(p.from);
-      Object.assign(doc, { doc_type: "invoice", customer_id: b.doc.customer_id, discount_type: b.doc.discount_type, discount_value: b.doc.discount_value, source_document_id: b.doc.id });
+      const target = p.to === "quotation" && b.doc.doc_type === "proposal" ? "quotation" : "invoice";
+      Object.assign(doc, { doc_type: target, customer_id: b.doc.customer_id, discount_type: b.doc.discount_type, discount_value: b.doc.discount_value, source_document_id: b.doc.id });
       items = b.items; mode = "convert";
-      flash(`Invoice filled in from ${b.doc.number}. Review and save.`, "info");
+      flash(`${TYPES[target]} filled in from ${b.doc.number}. Review and save.`, "info");
     }
     if (!editId) {
       doc.due_date = addDays(doc.doc_date, parseInt(S.payment_terms_days || "30", 10));
@@ -195,7 +196,7 @@
     }
     FORM = { mode, editId, doc, items, customers, progs };
     const lock = mode !== "new";
-    const title = mode === "edit" ? `Edit ${esc(doc.number)}` : mode === "convert" ? "Convert to invoice" : "New document";
+    const title = mode === "edit" ? `Edit ${esc(doc.number)}` : mode === "convert" ? (doc.doc_type === "quotation" ? "Create quotation" : "Convert to invoice") : "New document";
     return `<div class="page-head"><div>${editId ? `<a class="crumb" href="#/documents/${editId}">← ${esc(doc.number)}</a>` : ""}<h1>${title}</h1></div></div>
     <form id="docForm" autocomplete="off">
       <section class="card"><h2><span class="step">1</span> Document type</h2><div class="type-switch">
@@ -349,6 +350,7 @@
           const { number, seq } = await api.nextNumber(d.doc_type, d.doc_date);
           id = (await api.insert("documents", { ...d, number, seq, invoice_status: "Draft", offer_status: "Draft" })).id;
           msg = `${TYPES[d.doc_type]} ${number} created and saved.`;
+          if (d.doc_type === "quotation" && d.source_document_id) await api.update("documents", d.source_document_id, { offer_status: "Accepted", updated_at: nowIso() });
         }
         await api.insert("document_items", items.map(i => ({ ...i, document_id: id })));
         await storePdf(id);
@@ -363,16 +365,18 @@
     const [pays, allDocs] = await Promise.all([api.where("payments", "document_id", id, "payment_date"), api.all("documents")]);
     const paid = paidOf(doc.id, pays), bal = Math.max(doc.total - paid, 0);
     const st = doc.doc_type === "invoice" ? invStatus(doc, paid) : (doc.offer_status || "Draft");
-    const source = allDocs.find(x => x.id === doc.source_document_id), invoices = allDocs.filter(x => x.source_document_id === doc.id && x.doc_type === "invoice");
+    const source = allDocs.find(x => x.id === doc.source_document_id), invoices = allDocs.filter(x => x.source_document_id === doc.id && x.doc_type === "invoice"), quotes = allDocs.filter(x => x.source_document_id === doc.id && x.doc_type === "quotation");
     const isOffer = OFFER.includes(doc.doc_type);
     return `<div class="page-head"><div><a class="crumb" href="#/documents?view=${isOffer ? "offers" : "invoices"}">← ${isOffer ? "Proposals & Quotes" : "Invoices"}</a>
       <h1>${TYPES[doc.doc_type]} ${esc(doc.number)} ${badge(st)}</h1></div>
       <div class="actions"><button class="btn btn-primary" data-download="${id}">Download PDF</button><a class="btn" href="#/documents/${id}/edit">Edit</a>
-      ${isOffer && st === "Accepted" ? `<a class="btn btn-primary" href="#/documents/new?from=${id}">Convert to invoice</a>` : ""}</div></div>
+      ${doc.doc_type === "proposal" && st !== "Lost" ? `<a class="btn btn-primary" href="#/documents/new?from=${id}&to=quotation">Create quotation</a>` : ""}
+      ${isOffer && st === "Accepted" ? `<a class="btn ${doc.doc_type === "proposal" ? "" : "btn-primary"}" href="#/documents/new?from=${id}">Convert to invoice</a>` : ""}</div></div>
     <div class="doc-layout"><section class="card pdf-card"><iframe id="pdfFrame" title="PDF preview"></iframe></section><aside>
       <section class="card"><h2>Status</h2>
         ${isOffer ? `<form class="seg-form" id="statusForm">${OFFER_ST.map(s => `<button class="btn btn-sm ${s === st ? "btn-primary" : ""}" name="status" value="${s}">${s}</button>`).join("")}</form>
           <p class="muted small">Accepted means a confirmed B2B commitment.</p>
+          ${quotes.map(x => `<div class="list-line">Quotation: <a href="#/documents/${x.id}">${esc(x.number)}</a></div>`).join("")}
           ${invoices.map(x => `<div class="list-line">Invoice: <a href="#/documents/${x.id}">${esc(x.number)}</a></div>`).join("")}`
         : `<form class="seg-form" id="statusForm">${["Draft", "Sent"].map(s => `<button class="btn btn-sm ${doc.invoice_status === s ? "btn-primary" : ""}" name="status" value="${s}">${s}</button>`).join("")}</form>
           <p class="muted small">Partially Paid, Paid and Overdue update automatically.</p>

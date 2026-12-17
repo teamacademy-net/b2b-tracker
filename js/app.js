@@ -155,8 +155,7 @@
     const title = v === "invoices" ? "Invoices" : v === "offers" ? "Proposals & Quotes" : "Documents";
     const typeOpts = v === "invoices" ? [["invoice", "Invoice"]] : v === "offers" ? [["", "Proposals & quotes"], ["proposal", "Commercial Proposal"], ["quotation", "Quotation"]]
       : [["", "All types"], ["proposal", "Commercial Proposal"], ["quotation", "Quotation"], ["invoice", "Invoice"]];
-    const newType = v === "invoices" ? "invoice" : "proposal";
-    return `<div class="page-head"><h1>${title}</h1><div class="actions"><a class="btn btn-primary" href="#/documents/new?type=${newType}">+ New</a></div></div>
+    return `<div class="page-head"><h1>${title}</h1></div>
     <form class="filters card" data-filter="documents" id="docFilter"><input type="hidden" name="view" value="${esc(v)}">
       <select name="type" id="fType">${typeOpts.map(([val, l]) => `<option value="${val}" ${val === type ? "selected" : ""}>${l}</option>`).join("")}</select>
       <input type="search" name="customer" value="${esc(f.customer || "")}" placeholder="Customer or number">
@@ -195,10 +194,11 @@
     }
     if (!editId) {
       doc.due_date = addDays(doc.doc_date, parseInt(S.payment_terms_days || "30", 10));
-      doc.notes = doc.doc_type === "invoice" ? S.default_invoice_note : S.default_proposal_note;
+      doc.notes = doc.doc_type === "invoice" ? S.default_invoice_note : doc.doc_type === "quotation" ? "" : S.default_proposal_note;
     }
     FORM = { mode, editId, doc, items, customers, progs };
     const lock = mode !== "new";
+    const X = doc.extra || {};
     const title = mode === "edit" ? `Edit ${esc(doc.number)}` : mode === "convert" ? (doc.doc_type === "quotation" ? "Create quotation" : "Convert to invoice") : "New document";
     return `<div class="page-head"><div>${editId ? `<a class="crumb" href="#/documents/${editId}">← ${esc(doc.number)}</a>` : ""}<h1>${title}</h1></div></div>
     <form id="docForm" autocomplete="off">
@@ -225,7 +225,18 @@
             <option value="none" ${doc.discount_type === "none" ? "selected" : ""}>None</option><option value="percent" ${doc.discount_type === "percent" ? "selected" : ""}>%</option><option value="amount" ${doc.discount_type === "amount" ? "selected" : ""}>Amount</option></select>
             <input type="number" step="0.01" min="0" name="discount_value" id="discountValue" value="${doc.discount_value || 0}"></span><b id="discountAmt">—</b></div>
           <div class="totals-row grand"><span>Total amount</span><b id="grandTotal">0.00</b></div><div class="words" id="words"></div></div></section>
-      <section class="card"><h2><span class="step">4</span> Notes</h2><textarea name="notes" rows="4" placeholder="One note per line. Printed under 'Note:' on the PDF.">${esc(doc.notes)}</textarea></section>
+      <section class="card quote-only"><h2><span class="step">4</span> Quotation letter <span class="muted small">(leave a box empty to use the text shown in grey)</span></h2>
+        <div class="form-grid">
+          <label class="span-2">Subject<input name="x_subject" value="${esc(X.subject)}" placeholder="Quotation for [first programme]"></label>
+          <label class="span-2">Greeting<input name="x_greeting" value="${esc(X.greeting)}" placeholder="Dear [contact person],"></label>
+          <label class="span-2">Opening paragraph<textarea name="x_intro" rows="2" placeholder="Thank you for your interest. Please find below our quotation for the [first programme] for your team.">${esc(X.intro)}</textarea></label>
+          <label>Duration<input name="x_duration" value="${esc(X.duration)}" placeholder="e.g. 25 hours (5 hours per day x 5 days)"></label>
+          <label>Training dates<input name="x_dates" value="${esc(X.dates)}" placeholder="e.g. 20 December to 24 December 2026"></label>
+          <label>Time<input name="x_time" value="${esc(X.time)}" placeholder="e.g. 8:00 AM to 1:00 PM"></label>
+          <label>Training mode<input name="x_mode" value="${esc(X.mode)}" placeholder="e.g. On-site training at the client's premises"></label>
+          <label class="span-2">Closing line<input name="x_closing" value="${esc(X.closing)}" placeholder="We look forward to the opportunity to work with [company]."></label>
+        </div><p class="muted small">Training details are printed only when filled in.</p></section>
+      <section class="card"><h2><span class="step">5</span> Notes <span class="muted small">(optional)</span></h2><textarea name="notes" rows="4" placeholder="One note per line. Printed under 'Note:' on the PDF. Leave empty for no note.">${esc(doc.notes)}</textarea></section>
       <div class="sticky-actions"><button type="button" class="btn" id="previewBtn">Preview PDF</button><button type="submit" class="btn btn-primary">Save &amp; generate PDF</button>
         <a class="btn btn-link" href="${editId ? "#/documents/" + editId : "#/documents"}">Cancel</a></div></form>`;
   }
@@ -234,10 +245,10 @@
     const F = FORM, form = $("#docForm"), body = $("#itemsBody");
     if (!form) return;
     const docType = () => ($("input[name=doc_type]:checked", form) || {}).value || "proposal";
-    const applyType = () => $$(".invoice-only", form).forEach(el => el.hidden = docType() !== "invoice");
+    const applyType = () => { $$(".invoice-only", form).forEach(el => el.hidden = docType() !== "invoice"); $$(".quote-only", form).forEach(el => el.hidden = docType() !== "quotation"); };
     $$("input[name=doc_type]", form).forEach(r => r.addEventListener("change", () => {
       const n = form.notes, defs = [S.default_proposal_note || "", S.default_invoice_note || ""];
-      if (F.mode === "new" && (!n.value.trim() || defs.includes(n.value))) n.value = docType() === "invoice" ? S.default_invoice_note : S.default_proposal_note;
+      if (F.mode === "new" && (!n.value.trim() || defs.includes(n.value))) n.value = docType() === "invoice" ? S.default_invoice_note : docType() === "quotation" ? "" : S.default_proposal_note;
       applyType();
     }));
     applyType();
@@ -321,6 +332,7 @@
       const c = collect(), type = docType();
       const d = { doc_type: type, doc_date: form.doc_date.value || today(), due_date: type === "invoice" ? (form.due_date.value || null) : null,
         notes: form.notes.value.trim(), subtotal: c.subtotal, discount_type: c.discount_type, discount_value: c.discount_value, discount_amount: c.discount_amount, total: c.total };
+      if (type === "quotation") { d.extra = {}; ["subject", "greeting", "intro", "duration", "dates", "time", "mode", "closing"].forEach(k => { const v = form["x_" + k].value.trim(); if (v) d.extra[k] = v; }); }
       if (custMode() === "new") Object.assign(d, snap(newCust()));
       else { const cu = F.customers.find(x => String(x.id) === $("#customerSelect").value); if (cu) Object.assign(d, snap(cu)); }
       return { d, items: c.items };
@@ -463,6 +475,8 @@
       ${inp("proposal_prefix", "Proposal prefix")}${inp("next_proposal_number", "Next proposal number", "number")}${inp("quotation_prefix", "Quotation prefix")}${inp("next_quotation_number", "Next quotation number", "number")}
       ${inp("invoice_prefix", "Invoice prefix")}${inp("next_invoice_number", "Next invoice number", "number")}${inp("fy_start_month", "Financial year starts in month (1–12)", "number")}${inp("payment_terms_days", "Invoice payment terms (days)", "number")}
       ${ta("default_proposal_note", "Default note on proposals and quotations")}${ta("default_invoice_note", "Default note on invoices", 2)}</section>
+    <section class="card form-grid"><h2 class="span-2">Quotation PDF</h2>${inp("qfc_number", "QFC number (company licence, same on every quotation)")}${inp("quote_signature", "Signed as (under Best Regards)")}
+      ${inp("quote_footer_line", "Footer line")}${inp("quote_footer_website", "Footer website")}</section>
     <div class="form-actions"><button class="btn btn-primary">Save settings</button></div></form>
     <section class="card" id="programmes"><h2>Training programmes</h2>
       <form class="form-grid" id="progForm"><input type="hidden" name="id" value="${edit.id || ""}">
@@ -530,6 +544,7 @@
     const my = ++routing, startHash = location.hash;
     const path = location.hash.replace(/^#/, "").split("?")[0] || "/";
     const key = navKey(path);
+    const nb = $(".top-actions .btn-primary"); if (nb) nb.href = key === "invoices" ? "#/documents/new?type=invoice" : "#/documents/new";
     $$(".topbar nav a").forEach(a => a.classList.toggle("active", a.dataset.nav === key));
     for (const [re, render, bind] of ROUTES) {
       const m = path.match(re); if (!m) continue;

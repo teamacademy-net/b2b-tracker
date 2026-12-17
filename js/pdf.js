@@ -29,18 +29,19 @@
   // jsPDF's built-in Helvetica is WinAnsi: map characters it cannot draw.
   const clean = s => String(s || "").replace(/[–—]/g, "-").replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[^\x00-\xFF]/g, "");
 
-  let logoCache = null;
-  async function loadLogo(src = "assets/logo.png") {
-    if (logoCache) return logoCache;
+  const logoCache = {};
+  async function loadLogo(src = "assets/pdf-logo.png") {
+    if (logoCache[src]) return logoCache[src];
     const img = new Image(); img.src = src;
     await img.decode();
     const c = document.createElement("canvas"); c.width = img.naturalWidth; c.height = img.naturalHeight;
     c.getContext("2d").drawImage(img, 0, 0);
-    logoCache = { data: c.toDataURL("image/png"), w: img.naturalWidth, h: img.naturalHeight };
-    return logoCache;
+    logoCache[src] = { data: c.toDataURL("image/png"), w: img.naturalWidth, h: img.naturalHeight };
+    return logoCache[src];
   }
 
   async function build(doc, items, s) {
+    if (doc.doc_type === "quotation") return buildQuotation(doc, items, s);
     const { jsPDF } = window.jspdf;
     const pdf = new jsPDF({ unit: "pt", format: "a4" });
     const W = pdf.internal.pageSize.getWidth(), H = pdf.internal.pageSize.getHeight();
@@ -58,7 +59,7 @@
     // Logo
     try {
       const logo = await loadLogo();
-      const lw = 147, lh = lw * logo.h / logo.w;
+      const lw = 128, lh = lw * logo.h / logo.w;
       pdf.addImage(logo.data, "PNG", (W - lw) / 2, y, lw, lh);
       y += lh + 16;
     } catch (e) { y += 30; }
@@ -104,17 +105,6 @@
     // Date / number
     font(9.5, true, DATEBLUE); pdf.text("Date:", L, y); y += LH;
     font(9.5); pdf.text(dmy(doc.doc_date), L, y); y += LH;
-    if (doc.doc_type === "invoice") {
-      y += 3;
-      let x = L;
-      font(9.5, true, DATEBLUE); pdf.text("Invoice No: ", x, y); x += pdf.getTextWidth("Invoice No: ");
-      font(9.5); pdf.text(clean(doc.number), x, y); x += pdf.getTextWidth(clean(doc.number)) + 18;
-      if (doc.due_date) {
-        font(9.5, true, DATEBLUE); pdf.text("Due Date: ", x, y); x += pdf.getTextWidth("Due Date: ");
-        font(9.5); pdf.text(dmy(doc.due_date), x, y);
-      }
-      y += LH;
-    }
     y += 16;
 
     // Items table
@@ -204,6 +194,153 @@
       pdf.setPage(i);
       font(9); pdf.text(clean(s.footer_email || ""), W / 2, H - 62, { align: "center" });
       font(9, false, GREY); pdf.text(`Page ${i} / ${n}`, W / 2, H - 48, { align: "center" });
+    }
+    return pdf;
+  }
+
+  // ------------------------------------------------------------------ Quotation (letter style)
+  const longDate = d => { if (!d) return ""; const [y, m, dd] = String(d).slice(0, 10).split("-").map(Number);
+    return `${String(dd).padStart(2, "0")} ${["January","February","March","April","May","June","July","August","September","October","November","December"][m - 1]} ${y}`; };
+  function quoteDefaults(doc, items) {
+    const first = (lines((items[0] || {}).description)[0] || "training program").replace(/\s+for a group.*$/i, "");
+    const x = doc.extra || {};
+    return {
+      subject: x.subject || `Quotation for ${first}`,
+      greeting: x.greeting || `Dear ${doc.cust_contact ? doc.cust_contact : "Sir/Madam"},`,
+      intro: x.intro || `Thank you for your interest. Please find below our quotation for the ${first} for your team.`,
+      closing: x.closing || `We look forward to the opportunity to work with ${doc.cust_company || "you"}.`,
+      details: [["Duration", x.duration], ["Training Dates", x.dates], ["Time", x.time], ["Training Mode", x.mode]].filter(r => (r[1] || "").trim())
+    };
+  }
+  async function buildQuotation(doc, items, s) {
+    const { jsPDF } = window.jspdf;
+    const pdf = new jsPDF({ unit: "pt", format: "a4" });
+    const W = pdf.internal.pageSize.getWidth(), H = pdf.internal.pageSize.getHeight();
+    const L = 72, R = W - 72, CW = R - L, BOTTOM = H - 120;
+    const NAVY = [16, 58, 110], TEXT = [30, 30, 30], SHADE = [220, 228, 238];
+    const suffix = s.currency_suffix || "QR";
+    const q = quoteDefaults(doc, items);
+    pdf.setProperties({ title: `Quotation ${doc.number}`, author: s.company_name || "" });
+    const font = (size, style = "normal", color = TEXT) => { pdf.setFont("helvetica", style); pdf.setFontSize(size); pdf.setTextColor(...color); };
+    const ensure = h => { if (y + h > BOTTOM) { pdf.addPage(); y = 70; return true; } return false; };
+    let y = 62;
+
+    // Letterhead: logo, Arabic name, QFC number, rule
+    try {
+      const lg = await loadLogo("assets/pdf-logo.png"), lw = 230, lh = lw * lg.h / lg.w;
+      pdf.addImage(lg.data, "PNG", (W - lw) / 2, y, lw, lh); y += lh + 1;
+      const ar = await loadLogo("assets/pdf-logo-ar.png"), aw = 128, ah = aw * ar.h / ar.w;
+      pdf.addImage(ar.data, "PNG", (W - aw) / 2 - 12, y, aw, ah); y += ah + 10;
+    } catch (e) { y += 60; }
+    if (s.qfc_number) { font(6.5, "bold", [60, 80, 110]); pdf.text(clean(`QFC NUMBER :  ${s.qfc_number}`), W / 2 - 12, y, { align: "center" }); }
+    y += 12;
+    pdf.setDrawColor(...NAVY); pdf.setLineWidth(2.2); pdf.line(L + 4, y, R - 4, y);
+    y += 40;
+    font(12.5, "bold", NAVY); pdf.text("QUOTATION", W / 2, y, { align: "center" });
+    y += 40;
+
+    // Date / number (left) and Prepared for (right)
+    const RX = L + CW * 0.52, LH = 13;
+    let ly = y, ry = y;
+    const lab = (label, value, x, yy) => { font(8.5, "bold", NAVY); pdf.text(label, x, yy); const lw = pdf.getTextWidth(label); font(8.5); pdf.text(clean(value), x + lw + 3, yy); };
+    lab("Date:", longDate(doc.doc_date), L, ly); ly += LH;
+    lab("Quotation No:", doc.number || "", L, ly); ly += LH;
+    font(8.5, "bold", NAVY); pdf.text("Prepared for:", RX, ry); ry += LH;
+    font(8.5);
+    const rline = t => { pdf.splitTextToSize(clean(t), R - RX).forEach(l => { pdf.text(l, RX, ry); ry += LH; }); };
+    if (doc.cust_company) rline(doc.cust_company);
+    if (doc.cust_contact) rline(`Attn: ${doc.cust_contact}`);
+    if (doc.cust_email) rline(`Email: ${doc.cust_email}`);
+    if (doc.cust_phone) rline(`Mobile: ${doc.cust_phone}`);
+    lines(doc.cust_address).forEach(rline);
+    y = Math.max(ly, ry) + 26;
+
+    // Subject, greeting, intro
+    font(8.5, "bold"); pdf.text("Subject:", L, y); const sw = pdf.getTextWidth("Subject:"); font(8.5);
+    pdf.splitTextToSize(clean(q.subject), CW - 40).forEach((l, i) => pdf.text(l, L + sw + 3, y + i * LH));
+    y += pdf.splitTextToSize(clean(q.subject), CW - 40).length * LH + 6;
+    font(8.5); pdf.text(clean(q.greeting), L, y); y += LH + 6;
+    lines(q.intro).forEach(par => { pdf.splitTextToSize(clean(par), CW).forEach(l => { pdf.text(l, L, y); y += LH; }); });
+    y += 18;
+
+    // Items table with navy header
+    const cDesc = CW * 0.52, cQty = CW * 0.12, cUnit = CW * 0.18;
+    const xQty = L + cDesc + cQty / 2, xUnit = L + cDesc + cQty + cUnit / 2;
+    const header = () => {
+      pdf.setFillColor(...NAVY); pdf.rect(L, y, CW, 18, "F");
+      font(6.8, "bold", [255, 255, 255]); const ty = y + 11.5;
+      pdf.text("Description", L + 5, ty); pdf.text("Quantity", xQty, ty, { align: "center" });
+      pdf.text("Unit Price", xUnit, ty, { align: "center" }); pdf.text("Amount", R - 5, ty, { align: "right" });
+      y += 18 + 15;
+    };
+    header();
+    items.forEach(it => {
+      font(8.5);
+      let dl = [];
+      lines(it.description).forEach(l => dl.push(...pdf.splitTextToSize(clean(l), cDesc - 14)));
+      lines(it.sub_note).forEach(l => dl.push(...pdf.splitTextToSize(clean(l), cDesc - 14)));
+      if (!dl.length) dl = [""];
+      const rh = dl.length * 13 + 12;
+      if (ensure(rh)) header();
+      font(8.5);
+      dl.forEach((l, i) => pdf.text(l, L + 5, y + i * 13));
+      const my = y + (dl.length - 1) * 6.5;
+      pdf.text(String(Number(it.quantity) % 1 ? money(it.quantity) : Number(it.quantity)), xQty, my, { align: "center" });
+      pdf.text(`${money(it.unit_price)} ${suffix}`, xUnit, my, { align: "center" });
+      pdf.text(`${money(it.amount)} ${suffix}`, R - 5, my, { align: "right" });
+      y += rh;
+    });
+
+    // Training details (optional)
+    if (q.details.length) {
+      ensure(20 + q.details.length * 15);
+      font(8.5, "bold", NAVY); pdf.text("Training Details", L + 5, y); y += 15;
+      q.details.forEach(([k, v]) => {
+        font(8.5, "bold", NAVY); pdf.text(k, L + 5, y);
+        font(8.5); const vl = pdf.splitTextToSize(clean(v), CW - 115); vl.forEach((l, i) => pdf.text(l, L + 110, y + i * 13));
+        y += vl.length * 13 + 2;
+      });
+      y += 2;
+    }
+
+    // Totals
+    const disc = Number(doc.discount_amount) || 0;
+    ensure(disc > 0 ? 60 : 24);
+    if (disc > 0) {
+      font(8.5); pdf.text("Sub Total", L + CW * 0.5, y + 4, { align: "center" }); pdf.text(`${money(doc.subtotal)} ${suffix}`, R - 5, y + 4, { align: "right" }); y += 16;
+      pdf.text(`Discount${doc.discount_type === "percent" ? ` (${Number(doc.discount_value)}%)` : ""}`, L + CW * 0.5, y + 4, { align: "center" });
+      pdf.text(`- ${money(disc)} ${suffix}`, R - 5, y + 4, { align: "right" }); y += 12;
+    }
+    pdf.setFillColor(...SHADE); pdf.rect(L, y - 4, CW, 22, "F");
+    font(7.2, "bold", NAVY); pdf.text("TOTAL AMOUNT", L + CW * 0.5, y + 10, { align: "center" });
+    font(8.5, "bold", NAVY); pdf.text(`${money(doc.total)} ${suffix}`, R - 5, y + 10, { align: "right" });
+    y += 40;
+
+    // Note (optional)
+    const notes = lines(doc.notes);
+    if (notes.length) {
+      ensure(30);
+      font(8.5, "bold"); pdf.text("Note:", L, y); y += 14;
+      font(8.5); notes.forEach(n => pdf.splitTextToSize(clean(n), CW).forEach(l => { ensure(14); pdf.text(l, L, y); y += 13; }));
+      y += 12;
+    }
+
+    // Closing and signature
+    ensure(70);
+    font(8.5, "italic"); lines(q.closing).forEach(par => pdf.splitTextToSize(clean(par), CW).forEach(l => { pdf.text(l, L, y); y += 13; }));
+    y += 32;
+    font(8.5, "bold"); pdf.text("Best Regards,", L, y); y += 18;
+    font(8.5, "bold", NAVY); pdf.text(clean(s.quote_signature || "Team Academy"), L, y);
+
+    // Footer on every page
+    const n = pdf.getNumberOfPages();
+    for (let i = 1; i <= n; i++) {
+      pdf.setPage(i);
+      font(12, "normal", NAVY);
+      const fl = clean(s.quote_footer_line || ""), cs = 1.2, fw = pdf.getTextWidth(fl) + cs * Math.max(fl.length - 1, 0);
+      pdf.setCharSpace(cs); pdf.text(fl, (W - fw) / 2, H - 92); pdf.setCharSpace(0);
+      font(17, "bold", NAVY); pdf.text(clean(s.quote_footer_website || ""), W / 2, H - 56, { align: "center" });
+      if (n > 1) { font(7, "normal", [120, 120, 120]); pdf.text(`Page ${i} / ${n}`, W / 2, H - 38, { align: "center" }); }
     }
     return pdf;
   }

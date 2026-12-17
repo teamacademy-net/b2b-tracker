@@ -57,6 +57,7 @@ create table if not exists public.documents (
   invoice_status     text not null default 'Draft' check (invoice_status in ('Draft','Sent','Cancelled')),
   offer_status       text not null default 'Draft' check (offer_status in ('Draft','Sent','Accepted','Lost')),
   pdf_path           text,
+  extra              jsonb not null default '{}'::jsonb,
   created_by         uuid default auth.uid(),
   created_at         timestamptz not null default now(),
   updated_at         timestamptz not null default now()
@@ -125,6 +126,8 @@ begin
   return next;
 end;
 $$;
+
+alter table public.documents add column if not exists extra jsonb not null default '{}'::jsonb;
 
 -- ---------- lock sent invoices ---------------------------------------------
 -- Once an invoice is Sent it cannot be edited, deleted or set back to Draft.
@@ -198,6 +201,10 @@ insert into public.settings (key, value) values
   ('company_email', 'admin@teamacademy.net'),
   ('company_website', 'https://teamacademy.qa/'),
   ('company_tax_id', ''),
+  ('qfc_number', '01103'),
+  ('quote_signature', 'Team Academy'),
+  ('quote_footer_line', 'Team Solutions LLC |  +974 6623 0468  | Doha - Qatar'),
+  ('quote_footer_website', 'teamacademy.net'),
   ('footer_email', 'info@teamacademy.net'),
   ('currency_code', 'QAR'),
   ('currency_suffix', 'QR'),

@@ -12,7 +12,9 @@
     currency_words: "Qatar Riyals", currency_subunit_words: "Dirhams", proposal_prefix: "PRO", quotation_prefix: "QT", invoice_prefix: "INV",
     next_proposal_number: "112", next_quotation_number: "1", next_invoice_number: "113", fy_start_month: "4", payment_terms_days: "30",
     default_proposal_note: "If the quantity is above 6 people, then the training program fee will be discounted by up to 20%.",
-    default_invoice_note: "", bank_details: ""
+    default_invoice_note: "", bank_details: "",
+    qfc_number: "01103", quote_signature: "Team Academy",
+    quote_footer_line: "Team Solutions LLC |  +974 6623 0468  | Doha - Qatar", quote_footer_website: "teamacademy.net"
   };
 
   function fyLabel(dateStr, startMonth) {

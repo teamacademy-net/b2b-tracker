@@ -3,9 +3,7 @@
   "use strict";
   const TYPES = { proposal: "Commercial Proposal", quotation: "Quotation", invoice: "Invoice" };
   const OFFER = ["proposal", "quotation"];
-  const OFFER_ST = ["Draft", "Sent", "Accepted", "Lost"];
-  const INV_ST = ["Draft", "Sent", "Partially Paid", "Paid", "Overdue", "Cancelled"];
-  const isLocked = d => d.doc_type === "invoice" && (d.invoice_status || "Draft") !== "Draft";
+    const INV_ST = ["Draft", "Sent", "Partially Paid", "Paid", "Overdue"];
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
   const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -19,7 +17,7 @@
   let S = {};
   let flashMsgs = [];
 
-  const CLS = { Paid: "green", Accepted: "green", "Partially Paid": "amber", Overdue: "red", Lost: "dark", Cancelled: "dark", Sent: "blue", Draft: "grey" };
+  const CLS = { Paid: "green", Accepted: "green", "Partially Paid": "amber", Overdue: "red", Invoiced: "green", Cancelled: "dark", Sent: "blue", Draft: "grey" };
   const badge = s => s ? `<span class="badge ${CLS[s] || "grey"}">${esc(s)}</span>` : "";
   const shortType = t => ({ proposal: "Proposal", quotation: "Quotation", invoice: "Invoice" }[t] || t);
 
@@ -41,8 +39,9 @@
     return paid > 0 ? "Partially Paid" : "Sent";
   }
   function withStatus(docs, pays) {
+    const invoiced = new Set(docs.filter(d => d.doc_type === "invoice" && d.source_document_id).map(d => d.source_document_id));
     return docs.map(d => { const paid = d.doc_type === "invoice" ? paidOf(d.id, pays) : 0;
-      return { ...d, paid, balance: d.invoice_status === "Cancelled" ? 0 : Math.max((d.total || 0) - paid, 0), st: d.doc_type === "invoice" ? invStatus(d, paid) : (d.offer_status || "Draft") }; });
+      return { ...d, paid, balance: d.invoice_status === "Cancelled" ? 0 : Math.max((d.total || 0) - paid, 0), st: d.doc_type === "invoice" ? invStatus(d, paid) : (invoiced.has(d.id) ? "Invoiced" : "") }; });
   }
   const byDateDesc = (a, b) => (b.doc_date > a.doc_date ? 1 : b.doc_date < a.doc_date ? -1 : b.id - a.id);
 
@@ -90,7 +89,7 @@
     const sfx = `<em>${esc(S.currency_suffix)}</em>`;
     return `<div class="page-head"><h1>Dashboard</h1></div>
     <div class="kpis four">
-      <a class="kpi" href="#/documents?view=offers"><span>Open proposals</span><b>${docs.filter(d => OFFER.includes(d.doc_type) && ["Draft", "Sent"].includes(d.st)).length}</b><small>Proposals and quotes in Draft or Sent</small></a>
+      <a class="kpi" href="#/documents?view=offers"><span>Open proposals</span><b>${docs.filter(d => OFFER.includes(d.doc_type) && d.st !== "Invoiced").length}</b><small>Proposals and quotes not yet invoiced</small></a>
       <a class="kpi kpi-teal" href="#/documents?view=invoices"><span>Total invoiced</span><b>${money(inv.reduce((a, d) => a + d.total, 0))} ${sfx}</b><small>Excludes draft and cancelled invoices</small></a>
       <a class="kpi" href="#/documents?view=invoices"><span>Outstanding</span><b>${money(inv.reduce((a, d) => a + d.balance, 0))} ${sfx}</b></a>
       <a class="kpi kpi-red" href="#/documents?view=invoices&status=Overdue"><span>Overdue</span><b>${overdue.length}</b><small>${money(overdue.reduce((a, d) => a + d.balance, 0))} ${esc(S.currency_suffix)} past due date</small></a>
@@ -160,14 +159,15 @@
       <select name="type" id="fType">${typeOpts.map(([val, l]) => `<option value="${val}" ${val === type ? "selected" : ""}>${l}</option>`).join("")}</select>
       <input type="search" name="customer" value="${esc(f.customer || "")}" placeholder="Customer or number">
       <label class="inline-label">From <input type="date" name="from" value="${esc(f.from || "")}"></label><label class="inline-label">To <input type="date" name="to" value="${esc(f.to || "")}"></label>
-      <select name="status" id="fStatus" data-current="${esc(f.status || "")}"></select>
+      ${v === "offers" ? "" : `<select name="status" id="fStatus" data-current="${esc(f.status || "")}"></select>`}
       <button class="btn">Filter</button><a class="btn btn-link" href="#/documents${v ? "?view=" + v : ""}">Reset</a></form>
     <section class="card"><p class="muted">${rows.length} document(s)</p>${docTable(rows, type === "invoice")}</section>`;
   }
   function bindDocumentsPage() {
     const t = $("#fType"), st = $("#fStatus"), v = qs().view || "";
+    if (!st) return;
     const fill = () => {
-      const opts = t.value === "invoice" ? INV_ST : (OFFER.includes(t.value) || v === "offers") ? OFFER_ST : [...new Set([...OFFER_ST, ...INV_ST])];
+      const opts = OFFER.includes(t.value) ? ["Invoiced"] : INV_ST;
       const cur = st.value || st.dataset.current;
       st.innerHTML = `<option value="">Any status</option>` + opts.map(s => `<option ${s === cur ? "selected" : ""}>${s}</option>`).join("");
     };
@@ -184,7 +184,7 @@
     let doc = { doc_type: TYPES[p.type] ? p.type : "proposal", doc_date: today(), customer_id: p.customer ? Number(p.customer) : null, discount_type: "none", discount_value: 0, source_document_id: null };
     let items = [];
     if (editId) { const b = await bundle(editId); doc = b.doc; items = b.items;
-      if (isLocked(doc)) { flash(`${doc.number} has been sent and is locked. Cancel it and issue a new invoice to make changes.`, "warning"); go("#/documents/" + editId); return ""; } }
+    }
     if (p.from) {
       const b = await bundle(p.from);
       const target = p.to === "quotation" && b.doc.doc_type === "proposal" ? "quotation" : "invoice";
@@ -199,7 +199,7 @@
     FORM = { mode, editId, doc, items, customers, progs };
     const lock = mode !== "new";
     const X = doc.extra || {};
-    const title = mode === "edit" ? `Edit ${esc(doc.number)}` : mode === "convert" ? (doc.doc_type === "quotation" ? "Create quotation" : "Convert to invoice") : "New document";
+    const title = mode === "edit" ? `Edit ${esc(doc.number)}` : mode === "convert" ? "Convert to invoice" : "New document";
     return `<div class="page-head"><div>${editId ? `<a class="crumb" href="#/documents/${editId}">← ${esc(doc.number)}</a>` : ""}<h1>${title}</h1></div></div>
     <form id="docForm" autocomplete="off">
       <section class="card"><h2><span class="step">1</span> Document type</h2><div class="type-switch">
@@ -365,7 +365,6 @@
           const { number, seq } = await api.nextNumber(d.doc_type, d.doc_date);
           id = (await api.insert("documents", { ...d, number, seq, invoice_status: "Draft", offer_status: "Draft" })).id;
           msg = `${TYPES[d.doc_type]} ${number} created and saved.`;
-          if (d.doc_type === "quotation" && d.source_document_id) await api.update("documents", d.source_document_id, { offer_status: "Accepted", updated_at: nowIso() });
         }
         await api.insert("document_items", items.map(i => ({ ...i, document_id: id })));
         await storePdf(id);
@@ -379,38 +378,34 @@
     const { doc, items } = await bundle(id);
     const [pays, allDocs] = await Promise.all([api.where("payments", "document_id", id, "payment_date"), api.all("documents")]);
     const paid = paidOf(doc.id, pays), bal = Math.max(doc.total - paid, 0);
-    const st = doc.doc_type === "invoice" ? invStatus(doc, paid) : (doc.offer_status || "Draft");
     const source = allDocs.find(x => x.id === doc.source_document_id), invoices = allDocs.filter(x => x.source_document_id === doc.id && x.doc_type === "invoice"), quotes = allDocs.filter(x => x.source_document_id === doc.id && x.doc_type === "quotation");
+    const st = doc.doc_type === "invoice" ? invStatus(doc, paid) : (invoices.length ? "Invoiced" : "");
     const isOffer = OFFER.includes(doc.doc_type);
     return `<div class="page-head"><div><a class="crumb" href="#/documents?view=${isOffer ? "offers" : "invoices"}">← ${isOffer ? "Proposals & Quotes" : "Invoices"}</a>
       <h1>${TYPES[doc.doc_type]} ${esc(doc.number)} ${badge(st)}</h1></div>
-      <div class="actions"><button class="btn btn-primary" data-download="${id}">Download PDF</button>${isLocked(doc) ? "" : `<a class="btn" href="#/documents/${id}/edit">Edit</a>`}
-      ${doc.doc_type === "proposal" && st !== "Lost" ? `<a class="btn btn-primary" href="#/documents/new?from=${id}&to=quotation">Create quotation</a>` : ""}
-      ${isOffer && st === "Accepted" ? `<a class="btn ${doc.doc_type === "proposal" ? "" : "btn-primary"}" href="#/documents/new?from=${id}">Convert to invoice</a>` : ""}</div></div>
+      <div class="actions"><button class="btn btn-primary" data-download="${id}">Download PDF</button><a class="btn" href="#/documents/${id}/edit">Edit</a>
+      ${isOffer ? `<a class="btn btn-primary" href="#/documents/new?from=${id}">Convert to invoice</a>` : ""}</div></div>
     <div class="doc-layout"><section class="card pdf-card"><iframe id="pdfFrame" title="PDF preview"></iframe></section><aside>
-      <section class="card"><h2>Status</h2>
-        ${isOffer ? `<form class="seg-form" id="statusForm">${OFFER_ST.map(s => `<button class="btn btn-sm ${s === st ? "btn-primary" : ""}" name="status" value="${s}">${s}</button>`).join("")}</form>
-          <p class="muted small">Accepted means a confirmed B2B commitment.</p>
+      <section class="card"><h2>${isOffer ? "Invoices" : "Status"}</h2>
+        ${isOffer ? `${invoices.length ? "" : `<p class="muted small">Not invoiced yet. Use Convert to invoice when the client confirms.</p>`}
           ${quotes.map(x => `<div class="list-line">Quotation: <a href="#/documents/${x.id}">${esc(x.number)}</a></div>`).join("")}
           ${invoices.map(x => `<div class="list-line">Invoice: <a href="#/documents/${x.id}">${esc(x.number)}</a></div>`).join("")}`
-        : doc.invoice_status === "Cancelled" ? `<p class="muted">This invoice was cancelled. It is kept for the record and counts as zero. Issue a new invoice if needed.</p>`
-        : `${doc.invoice_status === "Draft" ? `<form class="seg-form" id="statusForm"><button class="btn btn-sm btn-primary" name="status" value="Draft">Draft</button><button class="btn btn-sm" name="status" value="Sent">Mark as Sent</button></form>
-          <p class="muted small">Once Sent, the invoice is locked: it can no longer be edited or deleted.</p>`
-          : `<p class="muted small">🔒 Sent invoices are locked. To correct one, cancel it and issue a new invoice. Partially Paid, Paid and Overdue update automatically.</p>`}
+        : doc.invoice_status === "Cancelled" ? `<p class="muted">This invoice was cancelled and counts as zero.</p>`
+        : `<form class="seg-form" id="statusForm">${["Draft", "Sent"].map(s => `<button class="btn btn-sm ${doc.invoice_status === s ? "btn-primary" : ""}" name="status" value="${s}">${s}</button>`).join("")}</form>
+          <p class="muted small">Partially Paid, Paid and Overdue update automatically from payments and the due date.</p>
           <div class="mini-kpis three"><div><span>Total</span><b>${money(doc.total)}</b></div><div><span>Paid</span><b class="green-text">${money(paid)}</b></div><div><span>Balance</span><b class="red-text">${money(bal)}</b></div></div>
           <p class="muted">Due date: ${doc.due_date ? dmy(doc.due_date) : "—"}</p>
           ${bal > 0 && doc.invoice_status !== "Cancelled" ? `<form class="form-grid" id="payForm"><label>Amount received<input type="number" step="0.01" min="0.01" name="amount" value="${bal.toFixed(2)}" required></label>
-            <label>Payment date<input type="date" name="payment_date" value="${today()}" required></label><label class="span-2">Reference<input name="reference"></label>
+            <label>Payment date<input type="date" name="payment_date" value="${today()}" required></label>
             <div class="span-2"><button class="btn btn-primary">Record payment</button></div></form>` : ""}
-          ${pays.length ? `<table class="table compact"><thead><tr><th>Date</th><th>Reference</th><th class="num">Amount</th><th></th></tr></thead><tbody>
-            ${pays.map(p => `<tr><td>${dmy(p.payment_date)}</td><td>${esc(p.reference)}</td><td class="num">${money(p.amount)}</td><td><button class="icon-btn" data-del-payment="${p.id}" title="Remove">✕</button></td></tr>`).join("")}</tbody></table>` : ""}`}
+          ${pays.length ? `<table class="table compact"><thead><tr><th>Date</th><th class="num">Amount</th><th></th></tr></thead><tbody>
+            ${pays.map(p => `<tr><td>${dmy(p.payment_date)}</td><td class="num">${money(p.amount)}</td><td><button class="icon-btn" data-del-payment="${p.id}" title="Remove">✕</button></td></tr>`).join("")}</tbody></table>` : ""}`}
       </section>
       <section class="card"><h2>Details</h2><dl class="details">
         <dt>Customer</dt><dd><a href="#/customers/${doc.customer_id}">${esc(doc.cust_company)}</a></dd><dt>Date</dt><dd>${dmy(doc.doc_date)}</dd>
         ${source ? `<dt>From</dt><dd><a href="#/documents/${source.id}">${esc(source.number)}</a></dd>` : ""}
         <dt>Total</dt><dd><b>${money(doc.total)} ${esc(S.currency_suffix)}</b></dd></dl>
-        <div class="row-gap">${!isLocked(doc) ? `<button class="btn btn-sm btn-danger" id="delDocBtn">Delete</button>`
-          : doc.invoice_status !== "Cancelled" && paid <= 0 ? `<button class="btn btn-sm btn-danger" id="cancelInvBtn">Cancel invoice</button>` : ""}</div></section>
+        <div class="row-gap"><button class="btn btn-sm btn-danger" id="delDocBtn">Delete</button></div></section>
     </aside></div>`;
   }
   async function bindDocumentView(id) {
@@ -420,7 +415,6 @@
     const sf = $("#statusForm");
     if (sf) sf.addEventListener("submit", async e => {
       e.preventDefault(); const status = e.submitter && e.submitter.value; if (!status) return;
-      if (doc.doc_type === "invoice" && status === "Sent" && !confirm(`Mark ${doc.number} as Sent? After this it can no longer be edited or deleted.`)) return;
       await api.update("documents", id, { [OFFER.includes(doc.doc_type) ? "offer_status" : "invoice_status"]: status, updated_at: nowIso() });
       flash(`Status changed to ${status}.`); route();
     });
@@ -429,7 +423,7 @@
       e.preventDefault(); const amt = num(e.target.amount.value); if (amt <= 0) return alertErr(new Error("Enter a payment amount greater than zero."));
       busy(true);
       try {
-        await api.insert("payments", { document_id: id, amount: amt, payment_date: e.target.payment_date.value || today(), reference: e.target.reference.value.trim() });
+        await api.insert("payments", { document_id: id, amount: amt, payment_date: e.target.payment_date.value || today() });
         if (doc.invoice_status === "Draft") await api.update("documents", id, { invoice_status: "Sent" });
         flash("Payment recorded."); route();
       } catch (err) { alertErr(err); } finally { busy(false); }

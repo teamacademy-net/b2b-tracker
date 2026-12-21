@@ -152,9 +152,9 @@
       rowsT.push([`Discount${doc.discount_type === "percent" ? ` (${Number(doc.discount_value)}%)` : ""}`, `- ${money(disc)} ${suffix}`, false]);
     }
     const main = payState === "full" ? [["Paid", `${money(doc.total)} ${suffix}`, true]]
-      : payState === "part" ? [["Total Amount", `${money(doc.total)} ${suffix}`, false], ["Paid", `${money(paidAmt)} ${suffix}`, false],
-          ["Amount Due", `${money(Math.max(totalAmt - paidAmt, 0))} ${suffix}`, true]]
+      : payState === "part" ? [["Amount Due", `${money(Math.max(totalAmt - paidAmt, 0))} ${suffix}`, true]]
       : [["Total Amount", `${money(doc.total)} ${suffix}`, true]];
+    if (payState === "part") rowsT.push(["Total Amount", `${money(doc.total)} ${suffix}`, false], ["Paid", `${money(paidAmt)} ${suffix}`, false]);
     ensure((rowsT.length + main.length) * 26 + 40);
     const amtL = R - CW * 0.19;
     const row = ([label, val, bold]) => {

@@ -3,7 +3,8 @@
   "use strict";
   const TYPES = { proposal: "Commercial Proposal", quotation: "Quotation", invoice: "Invoice" };
   const OFFER = ["proposal", "quotation"];
-    const INV_ST = ["Draft", "Sent", "Partially Paid", "Paid", "Overdue"];
+  const INV_ST = ["Unpaid", "Partially Paid", "Paid", "Overdue"];
+  const CREATE_TYPES = ["proposal", "invoice"]; // quotations are no longer created (existing ones stay viewable)
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
   const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -17,7 +18,7 @@
   let S = {};
   let flashMsgs = [];
 
-  const CLS = { Paid: "green", Accepted: "green", "Partially Paid": "amber", Overdue: "red", Invoiced: "green", Cancelled: "dark", Sent: "blue", Draft: "grey" };
+  const CLS = { Paid: "green", Accepted: "green", "Partially Paid": "amber", Overdue: "red", Invoiced: "green", Cancelled: "dark", Unpaid: "blue", Sent: "blue", Draft: "grey" };
   const badge = s => s ? `<span class="badge ${CLS[s] || "grey"}">${esc(s)}</span>` : "";
   const shortType = t => ({ proposal: "Proposal", quotation: "Quotation", invoice: "Invoice" }[t] || t);
 
@@ -34,9 +35,8 @@
   function invStatus(d, paid) {
     if (d.invoice_status === "Cancelled") return "Cancelled";
     if ((d.total || 0) > 0 && paid >= d.total - 0.005) return "Paid";
-    if ((d.invoice_status || "Draft") === "Draft" && paid <= 0) return "Draft";
     if (d.due_date && d.due_date < today()) return "Overdue";
-    return paid > 0 ? "Partially Paid" : "Sent";
+    return paid > 0 ? "Partially Paid" : "Unpaid";
   }
   function withStatus(docs, pays) {
     const invoiced = new Set(docs.filter(d => d.doc_type === "invoice" && d.source_document_id).map(d => d.source_document_id));
@@ -51,13 +51,16 @@
     const doc = await api.get("documents", id); if (!doc) throw new Error("Document not found");
     return { doc, items: await api.where("document_items", "document_id", id, "position") };
   }
+  async function withPaid(doc) {
+    if (doc.doc_type === "invoice") doc.paid_amount = paidOf(doc.id, await api.where("payments", "document_id", doc.id));
+    return doc;
+  }
   async function pdfBlobFor(id) {
-    const { doc, items } = await bundle(id);
-    if (doc.pdf_path) { try { const b = await api.downloadPdf(doc.pdf_path); if (b) return { blob: b, doc }; } catch (e) { /* regenerate */ } }
+    const { doc, items } = await bundle(id); await withPaid(doc);
     return { blob: (await B2BPdf.build(doc, items, S)).output("blob"), doc };
   }
   async function storePdf(id) {
-    const { doc, items } = await bundle(id);
+    const { doc, items } = await bundle(id); await withPaid(doc);
     const path = `${doc.doc_type}s/${pdfName(doc.number)}`;
     try { await api.uploadPdf(path, (await B2BPdf.build(doc, items, S)).output("blob")); await api.update("documents", id, { pdf_path: path }); }
     catch (e) { flash("Document saved, but the PDF copy could not be stored: " + e.message, "warning"); }
@@ -73,28 +76,42 @@
     m.addEventListener("click", e => { if (e.target === m || e.target.hasAttribute("data-close")) { m.remove(); URL.revokeObjectURL(url); } });
     document.body.appendChild(m);
   }
-  const docTable = (rows, showPaid) => rows.length ? `<table class="table"><thead><tr><th>Number</th><th>Type</th><th>Customer</th><th>Date</th>
+  const docTable = (rows, showPaid, showDelete) => rows.length ? `<table class="table"><thead><tr><th>Number</th><th>Type</th><th>Customer</th><th>Date</th>
       <th class="num">Total (${esc(S.currency_suffix)})</th>${showPaid ? `<th class="num">Paid</th><th class="num">Balance</th><th>Due</th>` : ""}<th>Status</th><th></th></tr></thead><tbody>
     ${rows.map(d => `<tr><td><a href="#/documents/${d.id}"><b>${esc(d.number)}</b></a></td><td><span class="type-tag ${d.doc_type}">${shortType(d.doc_type)}</span></td>
       <td><a href="#/customers/${d.customer_id}">${esc(d.cust_company)}</a></td><td>${dmy(d.doc_date)}</td><td class="num">${money(d.total)}</td>
-      ${showPaid ? `<td class="num">${money(d.paid)}</td><td class="num ${d.balance > 0 && d.st !== "Draft" ? "red-text" : ""}">${money(d.balance)}</td><td>${dmy(d.due_date)}</td>` : ""}
-      <td>${badge(d.st)}</td><td class="row-actions"><a href="#" data-download="${d.id}">PDF</a></td></tr>`).join("")}</tbody></table>`
+      ${showPaid ? `<td class="num">${money(d.paid)}</td><td class="num ${d.balance > 0 ? "red-text" : ""}">${money(d.balance)}</td><td>${dmy(d.due_date)}</td>` : ""}
+      <td>${badge(d.st)}</td><td class="row-actions"><a href="#" data-download="${d.id}">PDF</a>${showDelete ? ` <a href="#" class="red-text" data-delete-doc="${d.id}">Delete</a>` : ""}</td></tr>`).join("")}</tbody></table>`
     : `<p class="empty">No documents found.</p>`;
 
   // ------------------------------------------------------------------ Dashboard
+  async function deleteDocument(id) {
+    const doc = await api.get("documents", id); if (!doc) return false;
+    const pays = await api.where("payments", "document_id", id);
+    if (!confirm(`Delete ${doc.number}${pays.length ? ` and its ${pays.length} recorded payment(s)` : ""}? This cannot be undone.`)) return false;
+    busy(true);
+    try {
+      for (const x of await api.where("documents", "source_document_id", id)) await api.update("documents", x.id, { source_document_id: null });
+      await api.removeWhere("payments", "document_id", id);
+      await api.removeWhere("document_items", "document_id", id);
+      await api.remove("documents", id);
+      if (doc.pdf_path) { try { await api.deletePdf(doc.pdf_path); } catch (e) { /* ignore */ } }
+      flash(`${doc.number} deleted.`); return doc;
+    } catch (err) { alertErr(err); return false; } finally { busy(false); }
+  }
   async function dashboard() {
     const [docsRaw, pays] = await Promise.all([api.all("documents"), api.all("payments")]);
     const docs = withStatus(docsRaw, pays);
-    const inv = docs.filter(d => d.doc_type === "invoice" && !["Draft", "Cancelled"].includes(d.st)), overdue = inv.filter(d => d.st === "Overdue");
+    const inv = docs.filter(d => d.doc_type === "invoice" && d.st !== "Cancelled"), overdue = inv.filter(d => d.st === "Overdue");
     const sfx = `<em>${esc(S.currency_suffix)}</em>`;
     return `<div class="page-head"><h1>Dashboard</h1></div>
     <div class="kpis four">
-      <a class="kpi" href="#/documents?view=offers"><span>Open proposals</span><b>${docs.filter(d => OFFER.includes(d.doc_type) && d.st !== "Invoiced").length}</b><small>Proposals and quotes not yet invoiced</small></a>
-      <a class="kpi kpi-teal" href="#/documents?view=invoices"><span>Total invoiced</span><b>${money(inv.reduce((a, d) => a + d.total, 0))} ${sfx}</b><small>Excludes draft and cancelled invoices</small></a>
+      <a class="kpi" href="#/documents?view=offers"><span>Open proposals</span><b>${docs.filter(d => OFFER.includes(d.doc_type) && d.st !== "Invoiced").length}</b><small>Commercial proposals not yet invoiced</small></a>
+      <a class="kpi kpi-teal" href="#/documents?view=invoices"><span>Total invoiced</span><b>${money(inv.reduce((a, d) => a + d.total, 0))} ${sfx}</b><small>All invoices raised</small></a>
       <a class="kpi" href="#/documents?view=invoices"><span>Outstanding</span><b>${money(inv.reduce((a, d) => a + d.balance, 0))} ${sfx}</b></a>
       <a class="kpi kpi-red" href="#/documents?view=invoices&status=Overdue"><span>Overdue</span><b>${overdue.length}</b><small>${money(overdue.reduce((a, d) => a + d.balance, 0))} ${esc(S.currency_suffix)} past due date</small></a>
     </div>
-    <section class="card"><h2>Latest documents</h2>${docTable([...docs].sort((a, b) => b.id - a.id).slice(0, 10), false)}</section>`;
+    <section class="card"><h2>Latest documents</h2>${docTable([...docs].sort((a, b) => b.id - a.id).slice(0, 10), false, true)}</section>`;
   }
 
   // ------------------------------------------------------------------ Customers
@@ -151,12 +168,12 @@
       (type ? d.doc_type === type : v === "offers" ? OFFER.includes(d.doc_type) : true)
       && (!f.customer || (d.cust_company + " " + d.number).toLowerCase().includes(f.customer.toLowerCase()))
       && (!f.from || d.doc_date >= f.from) && (!f.to || d.doc_date <= f.to) && (!f.status || d.st === f.status)).sort(byDateDesc);
-    const title = v === "invoices" ? "Invoices" : v === "offers" ? "Proposals & Quotes" : "Documents";
-    const typeOpts = v === "invoices" ? [["invoice", "Invoice"]] : v === "offers" ? [["", "Proposals & quotes"], ["proposal", "Commercial Proposal"], ["quotation", "Quotation"]]
-      : [["", "All types"], ["proposal", "Commercial Proposal"], ["quotation", "Quotation"], ["invoice", "Invoice"]];
+    const title = v === "invoices" ? "Invoices" : v === "offers" ? "Commercial Proposals" : "Documents";
+    const typeOpts = v === "invoices" ? [["invoice", "Invoice"]] : v === "offers" ? [["", "Commercial Proposals"]]
+      : [["", "All types"], ["proposal", "Commercial Proposal"], ["invoice", "Invoice"]];
     return `<div class="page-head"><h1>${title}</h1></div>
     <form class="filters card" data-filter="documents" id="docFilter"><input type="hidden" name="view" value="${esc(v)}">
-      <select name="type" id="fType">${typeOpts.map(([val, l]) => `<option value="${val}" ${val === type ? "selected" : ""}>${l}</option>`).join("")}</select>
+      <select name="type" id="fType" ${v === "offers" ? "hidden" : ""}>${typeOpts.map(([val, l]) => `<option value="${val}" ${val === type ? "selected" : ""}>${l}</option>`).join("")}</select>
       <input type="search" name="customer" value="${esc(f.customer || "")}" placeholder="Customer or number">
       <label class="inline-label">From <input type="date" name="from" value="${esc(f.from || "")}"></label><label class="inline-label">To <input type="date" name="to" value="${esc(f.to || "")}"></label>
       ${v === "offers" ? "" : `<select name="status" id="fStatus" data-current="${esc(f.status || "")}"></select>`}
@@ -181,13 +198,13 @@
     const p = qs();
     const [customers, progs] = await Promise.all([api.all("customers", "company_name"), api.all("programmes", "name")]);
     let mode = editId ? "edit" : "new";
-    let doc = { doc_type: TYPES[p.type] ? p.type : "proposal", doc_date: today(), customer_id: p.customer ? Number(p.customer) : null, discount_type: "none", discount_value: 0, source_document_id: null };
+    let doc = { doc_type: CREATE_TYPES.includes(p.type) ? p.type : "proposal", doc_date: today(), customer_id: p.customer ? Number(p.customer) : null, discount_type: "none", discount_value: 0, source_document_id: null };
     let items = [];
     if (editId) { const b = await bundle(editId); doc = b.doc; items = b.items;
     }
     if (p.from) {
       const b = await bundle(p.from);
-      const target = p.to === "quotation" && b.doc.doc_type === "proposal" ? "quotation" : "invoice";
+      const target = "invoice";
       Object.assign(doc, { doc_type: target, customer_id: b.doc.customer_id, discount_type: b.doc.discount_type, discount_value: b.doc.discount_value, source_document_id: b.doc.id });
       items = b.items; mode = "convert";
       flash(`${TYPES[target]} filled in from ${b.doc.number}. Review and save.`, "info");
@@ -203,7 +220,7 @@
     return `<div class="page-head"><div>${editId ? `<a class="crumb" href="#/documents/${editId}">← ${esc(doc.number)}</a>` : ""}<h1>${title}</h1></div></div>
     <form id="docForm" autocomplete="off">
       <section class="card"><h2><span class="step">1</span> Document type</h2><div class="type-switch">
-        ${Object.entries(TYPES).map(([t, l]) => `<label class="type-option ${lock && doc.doc_type !== t ? "disabled" : ""}"><input type="radio" name="doc_type" value="${t}" ${doc.doc_type === t ? "checked" : ""} ${lock && doc.doc_type !== t ? "disabled" : ""}><span>${l}</span></label>`).join("")}</div>
+        ${Object.entries(TYPES).filter(([t]) => CREATE_TYPES.includes(t) || doc.doc_type === t).map(([t, l]) => `<label class="type-option ${lock && doc.doc_type !== t ? "disabled" : ""}"><input type="radio" name="doc_type" value="${t}" ${doc.doc_type === t ? "checked" : ""} ${lock && doc.doc_type !== t ? "disabled" : ""}><span>${l}</span></label>`).join("")}</div>
         <div class="form-grid three"><label>Date<input type="date" name="doc_date" value="${esc(doc.doc_date)}" required></label>
         <label class="invoice-only">Due date<input type="date" name="due_date" value="${esc(doc.due_date || "")}"></label></div></section>
       <section class="card"><h2><span class="step">2</span> Customer</h2>
@@ -381,18 +398,17 @@
     const source = allDocs.find(x => x.id === doc.source_document_id), invoices = allDocs.filter(x => x.source_document_id === doc.id && x.doc_type === "invoice"), quotes = allDocs.filter(x => x.source_document_id === doc.id && x.doc_type === "quotation");
     const st = doc.doc_type === "invoice" ? invStatus(doc, paid) : (invoices.length ? "Invoiced" : "");
     const isOffer = OFFER.includes(doc.doc_type);
-    return `<div class="page-head"><div><a class="crumb" href="#/documents?view=${isOffer ? "offers" : "invoices"}">← ${isOffer ? "Proposals & Quotes" : "Invoices"}</a>
+    return `<div class="page-head"><div><a class="crumb" href="#/documents?view=${isOffer ? "offers" : "invoices"}">← ${isOffer ? "Commercial Proposals" : "Invoices"}</a>
       <h1>${TYPES[doc.doc_type]} ${esc(doc.number)} ${badge(st)}</h1></div>
       <div class="actions"><button class="btn btn-primary" data-download="${id}">Download PDF</button><a class="btn" href="#/documents/${id}/edit">Edit</a>
       ${isOffer ? `<a class="btn btn-primary" href="#/documents/new?from=${id}">Convert to invoice</a>` : ""}</div></div>
     <div class="doc-layout"><section class="card pdf-card"><iframe id="pdfFrame" title="PDF preview"></iframe></section><aside>
-      <section class="card"><h2>${isOffer ? "Invoices" : "Status"}</h2>
+      <section class="card"><h2>${isOffer ? "Invoices" : "Payments"}</h2>
         ${isOffer ? `${invoices.length ? "" : `<p class="muted small">Not invoiced yet. Use Convert to invoice when the client confirms.</p>`}
           ${quotes.map(x => `<div class="list-line">Quotation: <a href="#/documents/${x.id}">${esc(x.number)}</a></div>`).join("")}
           ${invoices.map(x => `<div class="list-line">Invoice: <a href="#/documents/${x.id}">${esc(x.number)}</a></div>`).join("")}`
         : doc.invoice_status === "Cancelled" ? `<p class="muted">This invoice was cancelled and counts as zero.</p>`
-        : `<form class="seg-form" id="statusForm">${["Draft", "Sent"].map(s => `<button class="btn btn-sm ${doc.invoice_status === s ? "btn-primary" : ""}" name="status" value="${s}">${s}</button>`).join("")}</form>
-          <p class="muted small">Partially Paid, Paid and Overdue update automatically from payments and the due date.</p>
+        : `<p class="muted small">Status updates automatically: Unpaid, Partially Paid, Paid, or Overdue after the due date.</p>
           <div class="mini-kpis three"><div><span>Total</span><b>${money(doc.total)}</b></div><div><span>Paid</span><b class="green-text">${money(paid)}</b></div><div><span>Balance</span><b class="red-text">${money(bal)}</b></div></div>
           <p class="muted">Due date: ${doc.due_date ? dmy(doc.due_date) : "—"}</p>
           ${bal > 0 && doc.invoice_status !== "Cancelled" ? `<form class="form-grid" id="payForm"><label>Amount received<input type="number" step="0.01" min="0.01" name="amount" value="${bal.toFixed(2)}" required></label>
@@ -412,46 +428,27 @@
     const { blob } = await pdfBlobFor(id);
     const fr = $("#pdfFrame"); if (fr) fr.src = URL.createObjectURL(blob) + "#view=FitH";
     const doc = await api.get("documents", id);
-    const sf = $("#statusForm");
-    if (sf) sf.addEventListener("submit", async e => {
-      e.preventDefault(); const status = e.submitter && e.submitter.value; if (!status) return;
-      await api.update("documents", id, { [OFFER.includes(doc.doc_type) ? "offer_status" : "invoice_status"]: status, updated_at: nowIso() });
-      flash(`Status changed to ${status}.`); route();
-    });
     const pf = $("#payForm");
     if (pf) pf.addEventListener("submit", async e => {
       e.preventDefault(); const amt = num(e.target.amount.value); if (amt <= 0) return alertErr(new Error("Enter a payment amount greater than zero."));
       busy(true);
       try {
         await api.insert("payments", { document_id: id, amount: amt, payment_date: e.target.payment_date.value || today() });
-        if (doc.invoice_status === "Draft") await api.update("documents", id, { invoice_status: "Sent" });
-        flash("Payment recorded."); route();
+        await storePdf(id);
+        flash("Payment recorded. The invoice PDF now shows the payment."); route();
       } catch (err) { alertErr(err); } finally { busy(false); }
     });
-    $$("[data-del-payment]").forEach(b => b.addEventListener("click", async () => { if (!confirm("Remove this payment?")) return; await api.remove("payments", Number(b.dataset.delPayment)); flash("Payment removed."); route(); }));
-    const cb = $("#cancelInvBtn");
-    if (cb) cb.addEventListener("click", async () => {
-      if (!confirm(`Cancel ${doc.number}? It stays in the records as Cancelled and counts as zero. This cannot be undone.`)) return;
-      try { await api.update("documents", id, { invoice_status: "Cancelled", updated_at: nowIso() }); flash(`${doc.number} cancelled.`); route(); } catch (err) { alertErr(err); }
-    });
+    $$("[data-del-payment]").forEach(b => b.addEventListener("click", async () => { if (!confirm("Remove this payment?")) return; await api.remove("payments", Number(b.dataset.delPayment)); await storePdf(id); flash("Payment removed."); route(); }));
     const db = $("#delDocBtn");
     if (db) db.addEventListener("click", async () => {
-      if ((await api.where("payments", "document_id", id)).length) return alertErr(new Error("This invoice has recorded payments and cannot be deleted."));
-      if (!confirm(`Delete ${doc.number}? This cannot be undone.`)) return;
-      busy(true);
-      try {
-        for (const x of await api.where("documents", "source_document_id", id)) await api.update("documents", x.id, { source_document_id: null });
-        await api.removeWhere("document_items", "document_id", id);
-        await api.remove("documents", id);
-        if (doc.pdf_path) await api.deletePdf(doc.pdf_path);
-        flash(`${doc.number} deleted.`); go(OFFER.includes(doc.doc_type) ? "#/documents?view=offers" : "#/documents?view=invoices");
-      } catch (err) { alertErr(err); } finally { busy(false); }
+      const d = await deleteDocument(id);
+      if (d) go(OFFER.includes(d.doc_type) ? "#/documents?view=offers" : "#/documents?view=invoices");
     });
   }
 
   // ------------------------------------------------------------------ Settings
   const SETTING_FIELDS = ["company_name", "company_address", "company_phone", "company_email", "company_website", "company_tax_id", "footer_email", "bank_details",
-    "currency_code", "currency_suffix", "currency_words", "currency_subunit_words", "proposal_prefix", "next_proposal_number", "quotation_prefix", "next_quotation_number",
+    "currency_code", "currency_suffix", "currency_words", "currency_subunit_words", "proposal_prefix", "next_proposal_number",
     "invoice_prefix", "next_invoice_number", "fy_start_month", "payment_terms_days", "default_proposal_note", "default_invoice_note"];
   async function settingsPage() {
     const progs = await api.all("programmes", "name"), editId = Number(qs().edit) || null;
@@ -466,11 +463,9 @@
     <section class="card form-grid"><h2 class="span-2">Currency</h2>${inp("currency_code", "Currency code (e.g. QAR)")}${inp("currency_suffix", "Amount suffix (e.g. QR)")}
       ${inp("currency_words", "Currency in words")}${inp("currency_subunit_words", "Sub-unit in words")}</section>
     <section class="card form-grid"><h2 class="span-2">Numbering and defaults</h2>
-      ${inp("proposal_prefix", "Proposal prefix")}${inp("next_proposal_number", "Next proposal number", "number")}${inp("quotation_prefix", "Quotation prefix")}${inp("next_quotation_number", "Next quotation number", "number")}
+      ${inp("proposal_prefix", "Proposal prefix")}${inp("next_proposal_number", "Next proposal number", "number")}
       ${inp("invoice_prefix", "Invoice prefix")}${inp("next_invoice_number", "Next invoice number", "number")}${inp("fy_start_month", "Financial year starts in month (1–12)", "number")}${inp("payment_terms_days", "Invoice payment terms (days)", "number")}
-      ${ta("default_proposal_note", "Default note on proposals and quotations")}${ta("default_invoice_note", "Default note on invoices", 2)}</section>
-    <section class="card form-grid"><h2 class="span-2">Quotation PDF</h2>${inp("qfc_number", "QFC number (company licence, same on every quotation)")}${inp("quote_signature", "Signed as (under Best Regards)")}
-      ${inp("quote_footer_line", "Footer line")}${inp("quote_footer_website", "Footer website")}</section>
+      ${ta("default_proposal_note", "Default note on proposals")}${ta("default_invoice_note", "Default note on invoices", 2)}</section>
     <div class="form-actions"><button class="btn btn-primary">Save settings</button></div></form>
     <section class="card" id="programmes"><h2>Training programmes</h2>
       <form class="form-grid" id="progForm"><input type="hidden" name="id" value="${edit.id || ""}">
@@ -507,6 +502,8 @@
 
   // ------------------------------------------------------------------ global events
   document.addEventListener("click", async e => {
+    const del = e.target.closest("[data-delete-doc]");
+    if (del) { e.preventDefault(); if (await deleteDocument(Number(del.dataset.deleteDoc))) route(); return; }
     const dl = e.target.closest("[data-download]");
     if (dl) { e.preventDefault(); busy(true); try { const { blob, doc } = await pdfBlobFor(Number(dl.dataset.download)); download(blob, pdfName(doc.number)); } catch (err) { alertErr(err); } finally { busy(false); } }
   });

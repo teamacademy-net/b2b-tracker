@@ -100,6 +100,15 @@
     const tw = pdf.getTextWidth(title);
     pdf.setFillColor(255, 255, 0); pdf.rect((W - tw) / 2 - 1, y - 9, tw + 2, 12, "F");
     pdf.text(title, W / 2, y, { align: "center" });
+    // Paid stamp beside the INVOICE header
+    const paidAmt = Math.round((Number(doc.paid_amount) || 0) * 100) / 100, totalAmt = Math.round((Number(doc.total) || 0) * 100) / 100;
+    const payState = doc.doc_type !== "invoice" || paidAmt <= 0 ? "" : paidAmt >= totalAmt - 0.005 ? "full" : "part";
+    if (payState) {
+      const label = payState === "full" ? "FULLY PAID" : "PARTLY PAID", col = payState === "full" ? [0, 128, 60] : [214, 110, 0];
+      font(9.5, true, col); const sw = pdf.getTextWidth(label), sx = W / 2 + tw / 2 + 60;
+      pdf.setDrawColor(...col); pdf.setLineWidth(1.2); pdf.roundedRect(sx - 6, y - 11, sw + 12, 16, 2, 2, "S");
+      pdf.text(label, sx, y);
+    }
     y += 26;
 
     // Date / number
@@ -142,17 +151,22 @@
       rowsT.push(["Sub Total", `${money(doc.subtotal)} ${suffix}`, false]);
       rowsT.push([`Discount${doc.discount_type === "percent" ? ` (${Number(doc.discount_value)}%)` : ""}`, `- ${money(disc)} ${suffix}`, false]);
     }
-    rowsT.push(["Total Amount", `${money(doc.total)} ${suffix}`, true]);
-    ensure(rowsT.length * 28 + 30);
+    const main = payState === "full" ? [["Paid", `${money(doc.total)} ${suffix}`, true]]
+      : payState === "part" ? [["Total Amount", `${money(doc.total)} ${suffix}`, false], ["Paid", `${money(paidAmt)} ${suffix}`, false],
+          ["Amount Due", `${money(Math.max(totalAmt - paidAmt, 0))} ${suffix}`, true]]
+      : [["Total Amount", `${money(doc.total)} ${suffix}`, true]];
+    ensure((rowsT.length + main.length) * 26 + 40);
     const amtL = R - CW * 0.19;
-    y += 2;
-    pdf.setDrawColor(0, 0, 0); pdf.setLineWidth(0.8); pdf.line(amtL, y, R, y);
-    y += 22;
-    rowsT.forEach(([label, val, bold]) => {
+    const row = ([label, val, bold]) => {
       font(9.5, bold); pdf.text(label, L + cDesc / 2, y, { align: "center" }); pdf.text("-", xQty, y, { align: "center" });
       font(bold ? 11.5 : 9.5, bold); pdf.text(val, R, y, { align: "right" });
-      y += bold ? 12 : 26;
-    });
+    };
+    y += 2;
+    if (rowsT.length) { y += 14; rowsT.forEach(r => { row(r); y += 22; }); y -= 8; }
+    // line above the final amount(s), then the amount(s), then the line below
+    pdf.setDrawColor(0, 0, 0); pdf.setLineWidth(0.8); pdf.line(amtL, y, R, y);
+    y += 22;
+    main.forEach((r, i) => { row(r); y += i === main.length - 1 ? 12 : 22; });
     pdf.setLineWidth(1.2); pdf.line(amtL, y, R, y);
     y += 30;
 
